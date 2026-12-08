@@ -1,0 +1,3646 @@
+---
+title: "Western Lake Erie Algal Bloom Phenology \\ Supporting Materials"
+author: "Song S. Qian, Sabrina Jaffe, Craig A. Stow, Casey M. Godwin, Alain Isabwe"
+format:
+  pdf:
+    documentclass: article
+    keep-tex: true
+number-sections: true
+toc: false
+editor: visual
+editor_options: 
+  chunk_output_type: console
+bibliography: /home/song/Dropbox/LaTeX/maintxt.bib
+---
+
+## Introduction
+
+```{r}
+#| label: front_matter
+#| echo: false
+#| message: false
+#| warning: false
+
+source("FrontMatter_cmdStan.R")
+packages(kableExtra)
+knitr::opts_chunk$set(echo = TRUE)
+load(paste(saveDIR, "eriedata_08_21.RData", sep="/"))
+load(paste(saveDIR, "eriedata_08_24.RData", sep="/"))
+
+YL_mc <- "MC ($\\mu$g/L)"
+YL_mc_log <- "Log MC ($\\mu$g/L)"
+YL_chla <- "Chl-a ($\\mu$g/L)"
+YL_chla_log <- "Log Chl-a ($\\mu$g/L)"
+```
+
+In this document, we include the following materials:
+
+- Summary statistics of the source data in Section @sec-summary (p. \pageref{sec-summary})
+- Justify the use of the modeling approach and the use of Bayesian hierarchical modeling for this study in @sec-aim (p. \pageref{sec-aim}) and @sec-bhm
+- Graphical comparisons of the fitted annual models and the annual observations in  @sec-annual_fit (p. \pageref{sec-annual_fit})
+- Detail the trend analysis using derived phenological parameters in  @sec-trend (p. \pageref{sec-trend})
+- Tabulated values used in several figures in the main text in @sec-tables (p. \pageref{sec-tables}).
+
+This document was rendered from a RStudio Quarto document, including all R code.  It is available at \url{https://github.com/songsqian/HABs_phenology}.
+
+## Summary statistics {#sec-summary}
+
+@tbl-summary summarizes the full data set used in this document, including annual beginning and ending dates of the sampling season, sample size, median, and standard deviation of MC and Chl-a concentrations (in $\mu$g/L).   
+
+```{r}
+#| label: tbl-summary
+#| tbl-cap: "Summary statistics of the data used in the paper: Start--starting date, End--ending date, n--sample size, MC and Chla concentration median (med) and standard deviation (sd) in micrograms per liter."
+#| echo: false
+#| message: false
+
+packages(tidyverse)
+for_tbl <- mutate (eriedata08_24, 
+                   Date = as.Date(Date, format="%Y-%m-%d"),
+                   year = format(Date, "%Y"), 
+                   days = format(Date, "%b %d")) |>
+  group_by(year) |> 
+  summarise(sample_dur1 = format(range(Date)[1], "%b %d"),
+            sample_dur2 = format(range(Date)[2], "%b %d"), 
+            n=n(),
+            MC_m = median(part_mc, na.rm = T), 
+            MC_sd = sd(part_mc, na.rm=T), 
+            Chla_m = median(Chla, na.rm = T), 
+            Chla_sd = sd(Chla, na.rm=T))
+
+names(for_tbl) <- c("Year","Start", "End", "n", "MC (med))", "MC (sd)", "Chla (med)","Chla (sd)")
+
+knitr::kable(for_tbl, digits=2, 
+             format = "latex", longtable = FALSE, booktabs = TRUE) |>
+  kableExtra::kable_styling(latex_options = "HOLD_position")
+##knitr::kable(for_tbl, digits = 3)                    
+```
+
+```{=latex}
+\clearpage
+```
+## The Aim of the Model {#sec-aim}
+
+Analyzing routine monitoring data for phenological inference is a statistical modeling effort that is not intended to produce the best predictive model; rather, the goal is to develop a parsimonious approach that captures the underlying cycle so that deviations from that cycle, such as extreme years or changes over time, can be quantified. In this case, we used routinely monitored microcystin (MC) and chlorophyll-a (Chl-a) concentrations as indicators of harmful algal blooms in Lake Erie. The model we used has only one predictor variable – day of the year. As a result, goodness-of-fit measures are not appropriate to evaluate the effectiveness of the model. While we want the model to extract the data generating process that is responsible for the seasonal patterns, it is unrealistic to expect that we can obtain the best prediction of daily concentrations based on the day of the year alone.
+
+In an aggregated temporal scale, the seasonal patterns of MC and Chl-a are clearly visible (@fig-figure_1).
+
+```{r}
+#| label: fig-figure_1
+#| dev: "tikz"
+#| fig-width: 6
+#| fig-height: 3
+#| fig-cap: "All available data -- MC (left panel) and Chl-a (right panel) plotted against day of the year."
+#| message: false
+#| warning: false
+#| echo: false
+
+eriedata08_24$part_mc [eriedata08_24$part_mc < 0.1] <- 0.1
+par(mfrow=c(1,2), mar=c(3, 3, 1, 1), mgp=c(1.75,0.125, 0), tck=0.01)
+plot(part_mc ~ as.numeric(format(eriedata08_24$Date, "%j")), data=eriedata08_24, 
+     log="y", xlab="Day of Year", 
+     ylab="MC Concentration ($\\mu$g/L)")
+plot(Chla ~ as.numeric(format(eriedata08_24$Date, "%j")), 
+     data=eriedata08_24, 
+     log="y", subset=eriedata08_24$Chla>0, xlab="Day of Year", 
+     ylab="Chl-a Concentration ($\\mu$g/L)")
+#dev.off()
+
+```
+
+When we plot the same data by year (@fig-figure_2; @fig-figure_3), we can still see this unimodal pattern but it varies by year.
+
+```{r}
+#| label: fig-figure_2 
+#| dev: "tikz"
+#| fig-width: 5 
+#| fig-height: 6.75 
+#| fig-cap: "MC plotted against day of the year, by year."
+#| message: false
+#| warning: false
+#| echo: false
+
+my_ticks <- c(0.1, 1, 10, 100)
+
+xyplot(part_mc ~ as.numeric(format(eriedata08_24$Date, "%j")) | format(eriedata08_24$Date, "%Y"), 
+       data=eriedata08_24,
+       panel=function(x, y, ...){
+         panel.grid()
+         panel.xyplot(x, y)
+#         panel.loess(x, y, span=0.75)
+       },
+       scales = list(y = list(log = 10, at=my_ticks)),
+       yscale.components = function(...) {
+         ans <- yscale.components.default(...)
+         vals <- 10^ans$left$labels$at
+         ans$left$labels$labels <- format(vals, scientific = FALSE, trim = TRUE,
+                                          drop0trailing = TRUE)
+         ans
+       }, 
+       xlab="Day of Year", 
+       ylab="MC Concentration ($\\mu$g/L)"
+)
+
+
+```
+
+```{r}
+#| label: fig-figure_3
+#| dev: "tikz" 
+#| fig-width: 5 
+#| fig-height: 6.75 
+#| fig-cap: "Chl-a plotted against day of the year, by year."
+#| message: false
+#| warning: false
+#| echo: false
+
+xyplot(Chla ~ as.numeric(format(eriedata08_24$Date, "%j")) | format(eriedata08_24$Date, "%Y"), 
+       data=eriedata08_24,
+       panel=function(x, y, ...){
+         panel.grid()
+         panel.xyplot(x, y)
+#         panel.loess(x, y, span=0.75)
+       },
+       scales = list(y="free", y = list(log = 10)),
+       xlab="Day of Year", ylab="Chl-a Concentration ($\\mu$g/L)")
+
+```
+
+However, a uni-modal process is a logical template to capture the seasonality of both MC and Chl-a each year, though the quantitative details are uncertain. While in some years the observations may not be uni-modal, examining deviations from an underlying uni-modal pattern can help evaluate causal processes such short-term weather variations, or bloom patchiness, and water movement. Consequently, we are adopting a parametric modeling approach, where the oscillatory nature of the seasonal pattern is guaranteed by a flexible uni-modal function of day of year. Specifically for our case, we used a smoothed hockey-stick model to model the log-concentration patterns. The model has four free parameters and can capture asymmetric seasonal patterns.
+
+## Bayesian Hierarchical Model {#sec-bhm}
+
+To model the parametric model as a common annual pattern for the study period under a Bayesian hierarchical framework, we allow year-specific model parameters. These year-specific parameters are further assumed to have a common prior. This multilevel/hierarchical structure is often considered as a framework for combining information from different sources. In this case, annual data provide year-specific information on how MC and Chl-a concentrations change within a season. Through the hierarchical framework, we partially pool the data from multiple years to provide a general phenological/seasonal pattern, which, in turn, constrains annual patterns to avoid large deviation from the general pattern (the shrinkage effect). Under such a framework, year-specific models for years with noisy data or small sample sizes are pulled towards the general pattern. At the same time, contributions to the general pattern from these noisy or sparsely sampled years are also limited because of the large year-specific uncertainty. The hierarchical/multilevel modeling approach is considered one of the most important statistical ideas of the past 50 years [@Gelman.Vehtari2021].
+
+The Bayesian hierarchical modeling (BHM) framework can be used to make inferences on annual patterns and the general pattern can be used for predicting patterns for future years. In this case, we are interested in the annual patterns and the use of the BHM approach improves the estimation quality, as widely shown in statistics literature [@James.Stein1961; @Efron.Morris1973a; @Efron.Morris1973b; @Efron1996; @Gelman.Hill2007].
+
+In our application, we aimed to quantify the annual patterns of the main data generating process that is responsible for the seasonal oscillations of phytoplankton growth in lakes. With day of year as the only predictor variable, we do not expect a model that would be highly predictive, but rather we expect a model that yields annual uni-modal patterns that go through the center of the annual data cloud. As a result, we do not use the traditional regression model goodness of fit measures. The uncertainty not explained by this model include spatial variability, sampling error, natural fluctuations due to weather and lake hydrology, and measurement errors. We divide the total uncertainty into two components. One reflects the unexplained nature and logistic variability (the "residual" variance $\sigma^2$ in equation 2 in the manuscript) and the other is the uncertainty in the estimated model parameters. Using the Bayesian computation method (i.e., Markov chain Monte Carlo simulation), we quantify the model parameter uncertainty by estimating the posterior joint distribution of model parameters, in the form of random samples from the joint distribution. The random samples of model parameters are then used to derive the posterior distributions of phenological indicators – each set of random samples of model parameters from the joint posterior distribution were used to compute a random sample of phenological indicators, for example, duration of the peak harmful algal bloom (HAB) season.
+
+## The Fitted Annual Seasonal Patterns {#sec-annual_fit}
+
+The following figures (@fig-2008 -- @fig-2024) show the annual MC concentration data and the fitted model, plotted in both the log and the concentration scales. By using the log scale plots, we can better visualize the occasional extreme concentration measures. As a comparison, we also fitted our analysis using data from 2012 to 2024, removing data from the initial four years when the monitoring program was tested and adjusted.
+
+In these plots, the dark lines are the estimated mean (median in the concentration scale) concentrations, the dark polygons are the 50% credible intervals, and the light-shaded polygons are the 95% credible intervals. We note that the uncertainty visualized in these figures are the uncertainty about the seasonal pattern, they do not include the "residual" variance ($\sigma^2$, as discussed above). The estimation uncertainty for the year-specific curves is largely determined by the year-specific sample size (e.g., 2011) and observation variation (e.g., 2012). We note that MC concentration values are censored at the detection limit of 0.1 $\mu$g/L. Censored values are plotted at the detection limit. That is all the data points at the log concentration of -2.3 should be read as values below it. The apparent underestimation of concentrations at the beginning of some years (e.g., 2024) is an artifact of visualization of censored concentration data.
+
+```{r}
+#| label: model_fit_mc
+#| fig-width: 4.5 
+#| fig-height: 4
+#| echo: false
+
+## retrieve fitted models
+fitall24 <- qs_read(paste(saveDIR, "fitall24.qs2", sep="/"))
+fitall24_chla <- qs_read(paste(saveDIR, "fitall_chla.qs2", sep="/"))
+load(paste(saveDIR, "input_to_stan.RData", sep="/"))
+
+fitall12_24 <- qs_read(paste(saveDIR, "fitall12_24.qs2", sep="/"))
+fitall_chla12_24 <- qs_read(paste(saveDIR, "fitall_chla12_24.qs2", sep="/"))
+load(paste(saveDIR, "input_to_stan12_24.RData", sep="/"))
+
+## Using data 2008-2024
+md_mc <- fitall24
+yrs <- 2008:2024
+yy_mc <- "part_mc"
+plt_data <- eriedata08_24
+lmbd_mc <- input.to.stan24$data$lambda
+thr_mc <- 7
+file_name_mc <- "/BHM_MC"
+file_name_mc_log <- "/BHM_MC_log"
+
+## annual model parameters -- mc
+
+b0_mc  <- rvsims(as.matrix(md_mc$draws(variables = "b0", format = "df")))[1:17]
+b1_mc  <- rvsims(as.matrix(md_mc$draws(variables = "b1", format = "df")))[1:17]
+b2_mc  <- rvsims(as.matrix(md_mc$draws(variables = "b2", format = "df")))[1:17]
+phi_mc <- rvsims(as.matrix(md_mc$draws(variables = "phi", format = "df")))[1:17]
+sigma_mc <- rvsims(as.matrix(md_mc$draws(variables = "sigma", format = "df")))[1:17]
+
+## plotting data
+plt_data$yrs <- (ordered(format(plt_data$Date, format="%Y")))
+plt_data$days <- as.numeric(format(plt_data$Date, format="%j"))
+
+day_range <- range(plt_data$days)
+x_days <- seq(day_range[1], day_range[2],,100)
+yr_lvl <- levels(ordered(plt_data$yrs))
+
+## Using data 2012-2024
+md_mc2 <- fitall12_24
+yrs2 <- 2012:2024
+yy_mc <- "part_mc"
+Yr <- as.numeric(format(eriedata08_24$Date, format="%Y"))
+plt_data2 <- eriedata08_24[Yr>2011, ]
+lmbd_mc2 <- input.to.stan12_24$data$lambda
+thr_mc <- 7
+
+## annual model parameters -- mc
+b0_mc2  <- rvsims(as.matrix(md_mc2$draws(variables = "b0", format = "df")))[1:13]
+b1_mc2  <- rvsims(as.matrix(md_mc2$draws(variables = "b1", format = "df")))[1:13]
+b2_mc2  <- rvsims(as.matrix(md_mc2$draws(variables = "b2", format = "df")))[1:13]
+phi_mc2 <- rvsims(as.matrix(md_mc2$draws(variables = "phi", format = "df")))[1:13]
+sigma_mc2 <- rvsims(as.matrix(md_mc2$draws(variables = "sigma", format = "df")))[1:13]
+
+## plotting data
+plt_data2$yrs <- (ordered(format(plt_data2$Date, format="%Y")))
+plt_data2$days <- as.numeric(format(plt_data2$Date, format="%j"))
+
+day_range2 <- range(plt_data2$days)
+x_days2 <- seq(day_range2[1], day_range2[2],,100)
+yr_lvl2 <- levels(plt_data2$yrs)
+
+## calculating inflection points
+```
+
+```{r}
+#| label: fig-2008
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2008) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2008-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2009
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2009) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2009-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2010
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2010) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2010-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2011
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2011) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2011-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2012
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2012) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2012-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2012-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2013
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2013) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2013-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2013-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2014
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2014) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2014-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2014-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2015
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2015) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2015-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2015-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2016
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2016) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2016-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2016-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2017
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2017) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2017-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2017-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2018
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2018) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2018-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2018-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2019
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2019) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2019-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2019-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2020
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2020) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2020-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2020-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2021
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2021) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2021-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2021-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2022
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2022) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2022-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2022-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2023
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2023) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2023-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2023-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2024
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed (2024) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2024-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc[i],
+                                                   beta1=b1_mc[i], 
+                                                   delta=b2_mc[i]-b1_mc[i],
+                                                   phi=phi_mc[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_mc[i],
+                                                beta1=b1_mc[i], 
+                                                delta=b2_mc[i]-b1_mc[i],
+                                                phi=phi_mc[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2024-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_mc2[j],
+                                                beta1=b1_mc2[j], 
+                                                delta=b2_mc2[j]-b1_mc2[j],
+                                                phi=phi_mc2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_mc]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_mc2[j],
+                                                   beta1=b1_mc2[j], 
+                                                   delta=b2_mc2[j]-b1_mc2[j],
+                                                   phi=phi_mc2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_mc]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_mc)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_mc]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+We note that the occasional extreme MC concentrations had little impact on the estimated annual patterns. For example, the unrealistically high MC concentrations of \~300 $\mu$g/L in 2015 and 2017 were discounted because the model was fit in the log-transformed concentration scale.
+
+@fig-2008-chla through @fig-2024-chla compare the Chl-a models to the observed annual Chl-a concentration values.
+
+```{r}
+#| label: model_fit_chla
+#| fig-width: 4.5 
+#| fig-height: 4
+#| echo: false
+
+## retrieve fitted models
+md_chla <- fitall24_chla
+yrs <- 2008:2024
+yy_chla <- "Chla"
+Yr <- as.numeric(format(eriedata08_24$Date, format="%Y"))
+plt_data <- eriedata08_24
+lmbd_chla <- input.to.stan.chla$data$lambda
+thr_chla <- 45
+
+b0_chla  <- rvsims(as.matrix(md_chla$draws(variables = "b0", format = "df")))[1:17]
+b1_chla  <- rvsims(as.matrix(md_chla$draws(variables = "b1", format = "df")))[1:17]
+b2_chla  <- rvsims(as.matrix(md_chla$draws(variables = "b2", format = "df")))[1:17]
+phi_chla <- rvsims(as.matrix(md_chla$draws(variables = "phi", format = "df")))[1:17]
+sigma_chla<-rvsims(as.matrix(md_chla$draws(variables = "sigma", format = "df")))[1:17]
+
+## plotting data
+plt_data$yrs <- (ordered(format(plt_data$Date, format="%Y")))
+plt_data$days <- as.numeric(format(plt_data$Date, format="%j"))
+
+day_range <- range(plt_data$days)
+x_days <- seq(day_range[1], day_range[2],,100)
+yr_lvl <- levels(ordered(plt_data$yrs))
+
+## Using data 2012-2024
+md_chla2 <- fitall_chla12_24
+yrs2 <- 2012:2024
+Yr <- as.numeric(format(eriedata08_24$Date, format="%Y"))
+plt_data2 <- eriedata08_24[Yr>2011, ]
+lmbd_chla2 <- input.to.stan.chla12_24$data$lambda
+thr_chla <- 45
+
+## annual model parameters -- mc
+b0_chla2  <- rvsims(as.matrix(md_chla2$draws(variables = "b0", format = "df")))[1:13]
+b1_chla2  <- rvsims(as.matrix(md_chla2$draws(variables = "b1", format = "df")))[1:13]
+b2_chla2  <- rvsims(as.matrix(md_chla2$draws(variables = "b2", format = "df")))[1:13]
+phi_chla2 <- rvsims(as.matrix(md_chla2$draws(variables = "phi", format = "df")))[1:13]
+sigma_chla2<-rvsims(as.matrix(md_chla2$draws(variables = "sigma", format = "df")))[1:13]
+
+## plotting data
+plt_data2$yrs <- (ordered(format(plt_data2$Date, format="%Y")))
+plt_data2$days <- as.numeric(format(plt_data2$Date, format="%j"))
+
+day_range2 <- range(plt_data2$days)
+x_days2 <- seq(day_range2[1], day_range2[2],,100)
+yr_lvl2 <- levels(plt_data2$yrs)
+```
+
+```{r}
+#| label: fig-2008-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2008) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2008-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2009-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2009) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2009-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2010-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2010) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2010-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2011-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2011) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2011-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2012-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2012) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2012-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2012-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2013-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2013) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2013-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2013-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+```
+
+```{r}
+#| label: fig-2014-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2014) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2014-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2014-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2015-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2015) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2015-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2015-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2016-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2016) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2016-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2016-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2017-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2017) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2017-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2017-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2018-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2018) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2018-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2018-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2019-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2019) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2019-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2019-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+```
+
+```{r}
+#| label: fig-2020-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2020) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2020-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2020-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+```
+
+```{r}
+#| label: fig-2021-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2021) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2021-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2021-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+```
+
+```{r}
+#| label: fig-2022-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2022) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2022-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2022-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+```
+
+```{r}
+#| label: fig-2023-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2023) -- in natural log scale (left) and in concentration scale (right)"
+#| echo: false
+
+i <- 2023-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2023-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+
+```
+
+```{r}
+#| label: fig-2024-chla
+#| dev: "tikz"
+#| fig-height: 7
+#| fig-width: 7
+#| fig-cap: "Fitted versus observed Chl-a (2024) -- in natural log scale (left) and in concentration scale (right).  The bottom row shows the model fitted with data from 2012 to 2024."
+#| echo: false
+
+i <- 2024-2008+1
+  temp1 <- plt_data[plt_data$yrs==yr_lvl[i],]
+  temp2 <- cbind(x_days, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla[i],
+                                                   beta1=b1_chla[i], 
+                                                   delta=b2_chla[i]-b1_chla[i],
+                                                   phi=phi_chla[i]))))
+  temp2_log <- cbind(x_days, summary((hockey_smooth(x=x_days,
+                                                beta0=b0_chla[i],
+                                                beta1=b1_chla[i], 
+                                                delta=b2_chla[i]-b1_chla[i],
+                                                phi=phi_chla[i]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+### log scale
+  par(mfrow=c(2,2), mar=c(4,3,3,1), mgp=c(1.5, 0.5,0), las=1, tck=-0.01)
+  plot(jitter(temp1$days), log(temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.5)  
+## Concentration scale
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=yr_lvl[i], xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+  ##  dev.off()
+
+j <- 2024-2012+1
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2_log <- cbind(x_days2, summary((hockey_smooth(x=x_days2,
+                                                beta0=b0_chla2[j],
+                                                beta1=b1_chla2[j], 
+                                                delta=b2_chla2[j]-b1_chla2[j],
+                                                phi=phi_chla2[j]))))
+  names(temp2_log) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  ##  tikz(file=paste(plotDIR, file_name_mc_log, yr_lvl[i], 
+  ##  ".tex", sep=""), height=4, width=5, standAlone = T)
+  plot(temp1$days, log(temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla_log)
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X2.5, rev(temp2_log$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2_log$x_days, rev(temp2_log$x_day)), 
+          c(temp2_log$X25, rev(temp2_log$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2_log$x_days, temp2_log$mean, lwd=2)
+  points(temp1$days, log(temp1[,yy_chla]), cex=0.75)  
+
+  temp1 <- plt_data2[plt_data2$yrs==yr_lvl2[j],]
+  temp2 <- cbind(x_days2, summary(exp(hockey_smooth(x=x_days,
+                                                   beta0=b0_chla2[j],
+                                                   beta1=b1_chla2[j], 
+                                                   delta=b2_chla2[j]-b1_chla2[j],
+                                                   phi=phi_chla2[j]))))
+  names(temp2) <- c( "x_days", "mean", "sd", "X1",
+                     "X2.5", "X25", "X50", "X75", "X97.5",
+                     "X99", "sims" )
+  plot(temp1$days, (temp1[,yy_chla]), type="n", 
+       main=paste(yr_lvl2[j], "(2012-2024)"), xlab="Days since Jan 1", 
+       ylab=YL_chla)
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X2.5, rev(temp2$X97.5)),
+          density=NA, col=gray(0.75))
+  polygon(x=c(temp2$x_days, rev(temp2$x_day)), 
+          c(temp2$X25, rev(temp2$X75)), 
+          density=NA, col=gray(0.5))
+  lines(temp2$x_days, temp2$mean, lwd=2)
+  points(temp1$days, (temp1[,yy_chla]), cex=0.75)  
+```
+
+Overall, our model captures the annual uni-modal seasonal pattern. Based on the visual inspection, we recognize that the random noise beyond the uni-modal pattern varies by year. This is why we specified a year-specific residual variance term in the hierarchical model (i.e., $\sigma_j^2$). In comparison, the Chl-a concentrations are noisier than MC concentrations. Both models capture the uni-modal seasonal patterns.
+
+Because of the high levels of noise in the data, we do not use the model to make predictions of daily MC or Chl-a concentrations. Instead, we use the fitted model to make risk assessment, that is, the probability of concentrations exceeding certain thresholds. The probability is calculated based on the concentration distribution model (equation 2), considering uncertainty at the model and the observational level.
+
+One of the advantages of using the Bayesian hierarchical model is that we do not have to concern the effect of including noisy local (in this case, annual) data. Detailed mathematics are shown the the widely cited textbook by @Gelman.Hill2007. Sparse local data are down-weighted. We fitted the same model using data from 2012-2024. Removing data from 2008 to 2011 was justified by NOAA researchers because they consider these early years as a period for testing the monitoring program.
+
+```{=latex}
+\clearpage
+```
+
+## Temporal Trend of Peak Bloom Duration {#sec-trend}
+
+To estimate temporal trend of an indicator derived from a fitted hierarchical model (e.g., duration of the peak bloom period), we encounter an unusual trend analysis problem. The indicator is derived from a fitted model, from which we obtained an estimation of the indicator for each year (posteriors). Because each year's posterior estimation is associated with a different level of uncertainty, we cannot directly use the estimated indicator values directly in a typical trend analysis approach (e.g., regression). To properly account for the varying estimation uncertainty of the duration, we model the estimated duration as a normal random variable with an unknown mean and a known variance (the posterior estimation of the original model). Because our aim is the average trend, we are more interested in the differences among the estimated mean duration, the estimated variances of the annual duration values are used as a weight (e.g., as in a weighted linear regression). This approach was initially used in @Gelman.etal2003 as an example of using the hierarchical model to combine information.
+
+Adopted to our problem, we have 17 estimated annual peak bloom duration values and associated uncertainty (standard deviation), from which we are interested in the temporal trends (differences among years). We assume that the estimated annual duration is a normal random variable with known variance and the mean is a linear function of the year:
+
+$$
+\hat{y}_j \sim N(\mu_j, \hat{s}_j)
+$$ {#eq-normal} 
+
+where $\hat{y}_j$ and $\hat{s}_j$ are the estimated duration mean and standard deviation.
+
+We treat the estimated annual standard deviation as known because they are used as weights in a weighted regression problem. We than model the annual mean duration ($\mu_j$ in @eq-normal) as a linear function of the year:
+
+$$
+\mu_j = \beta_0+\beta_1 Yr_j
+$$ {#eq-trend}
+
+We note that by using a linear trend model (i.e., @eq-trend) we are only interested in the average annual rate of change in the peak bloom duration. It should not be interpreted that the actual temporal trend is linear. In other words, our objective is to estimate the slope $\beta_1$.
+
+To eliminate the correlation between the two regression coefficients, we center the year ($Yr_j = 1, \cdots, 17$). Furthermore, the estimated duration for 2011 is likely an underestimate because the sampling ended on August 1. *Therefore, we did not include the estimated duration for 2011 in the trend analysis.*
+
+```{r}
+#| label: 8_schools
+#| echo: false
+
+trend_model <- "
+data {
+  int<lower=0> J; // number of years
+  vector[J] y; // estimated duration (year j)
+  vector<lower=0>[J] sigma; // std err of estimated duration
+  vector[J] Yr; // year
+}
+
+parameters {
+  real beta0; // mean duration
+  real beta1; // slop
+}
+transformed parameters{
+  vector[J] mu; // standard deviation between years
+  mu = beta0+beta1*Yr;
+}
+
+model {
+  beta0 ~ normal(0, 5);
+  beta1 ~ normal(0, 5);
+  y ~ normal(mu, sigma);
+}
+"
+Trend <- write_stan_file(trend_model)
+mod_trend <- cmdstan_model(Trend)
+  
+```
+
+```{r}
+#| label: duration_1
+#| message: false
+#| include: true
+#| echo: false
+
+## Now running the model
+durations <- load("duration_rv.RData")
+chla_dur <- summary(hab_d_chla)[-18,1:3]
+mc_dur <- summary(hab_d_mc)[-18,1:3]
+
+## MC
+input_data_mc <- list(J=17, Yr=as.numeric(mc_dur$name) - mean(as.numeric(mc_dur$name)), 
+                      y = mc_dur$mean, sigma = mc_dur$sd)
+inits <- list()
+for (i in 1:nchains)
+  inits[[i]] <- list(beta0=rnorm(1), beta1=rnorm(1))
+
+pars <- c("beta0", "beta1")
+
+trend_fit_mc <-mod_trend$sample( 
+  data = input_data_mc, 
+  init = inits,
+  parallel_chains = nchains,
+  chains = nchains,
+  iter_warmup = niters/2,
+  iter_sampling = niters/2,
+  thin = nthin, 
+  refresh = 0, ##niters/10,
+  show_messages = FALSE,
+  show_exceptions = FALSE,
+  output_dir = saveDIR)
+
+## trend_fit_mc$summary(variables=pars)
+
+## Chl-a
+input_data_chla <- list(J=17, 
+                        Yr=as.numeric(chla_dur$name) - mean(as.numeric(chla_dur$name)), 
+                        y = chla_dur$mean, sigma = chla_dur$sd)
+inits <- list()
+for (i in 1:nchains)
+  inits[[i]] <- list(beta0=rnorm(1), beta1=rnorm(1))
+
+pars <- c("beta0", "beta1")
+
+trend_fit_chla <-mod_trend$sample( 
+  data = input_data_chla, 
+  init = inits,
+  parallel_chains = nchains,
+  chains = nchains,
+  iter_warmup = niters/2,
+  iter_sampling = niters/2,
+  thin = nthin, 
+  refresh = 0, ##niters/10, 
+  show_messages = FALSE,
+  show_exceptions = FALSE,
+  output_dir = saveDIR)
+
+## trend_fit_chla$summary(variables=pars)
+
+
+## without 2011
+
+## MC
+input_data_mc <- list(J=16, Yr=as.numeric(mc_dur$name[-4]) - mean(as.numeric(mc_dur$name[-4])), 
+                      y = mc_dur$mean[-4], sigma = mc_dur$sd[-4])
+inits <- list()
+for (i in 1:nchains)
+  inits[[i]] <- list(beta0=rnorm(1), beta1=rnorm(1))
+
+pars <- c("beta0", "beta1")
+
+trend_fit_mc <-mod_trend$sample( 
+  data = input_data_mc, 
+  init = inits,
+  parallel_chains = nchains,
+  chains = nchains,
+  iter_warmup = niters/2,
+  iter_sampling = niters/2,
+  thin = nthin, 
+  refresh = 0, ##niters/10, 
+  show_messages = FALSE,
+  show_exceptions = FALSE,
+  output_dir = saveDIR)
+
+## trend_fit_mc$summary(variables=pars)
+
+## Chl-a
+input_data_chla <- list(J=16, 
+                        Yr=as.numeric(chla_dur$name[-4]) - mean(as.numeric(chla_dur$name[-4])), 
+                        y = chla_dur$mean[-4], sigma = chla_dur$sd[-4])
+inits <- list()
+for (i in 1:nchains)
+  inits[[i]] <- list(beta0=rnorm(1), beta1=rnorm(1))
+
+pars <- c("beta0", "beta1")
+
+trend_fit_chla <-mod_trend$sample( 
+  data = input_data_chla, 
+  init = inits,
+  parallel_chains = nchains,
+  chains = nchains,
+  iter_warmup = niters/2,
+  iter_sampling = niters/2,
+  thin = nthin, 
+  refresh = 0, ##niters/10, 
+  show_messages = FALSE,
+  show_exceptions = FALSE,
+  output_dir = saveDIR)
+
+## trend_fit_chla$summary(variables=pars)
+
+slope_chla  <- rvsims(as.matrix(trend_fit_chla$draws(variables = "beta1", format = "df")))[1]
+slope_mc  <- rvsims(as.matrix(trend_fit_mc$draws(variables = "beta1", format = "df")))[1]
+
+```
+
+The estimated temporal trend (excluding 2011's results) are in @fig-slope and @tbl-slp (average annual change in duration) and @fig-duration_increase and @tbl-dur (total change in 17 years).
+
+```{r}
+#| label: fig-slope
+#| dev: "tikz"
+#| fig.width: 5
+#| fig.height: 3
+#| fig.cap: "Estimated temporal trend of HABs duration in days per year"
+#| echo: false
+
+Slps <- c(slope_mc, slope_chla)
+names(Slps) <- c("MC", "Chl-a")
+mlplot(Slps, xlab = "Duration Slope (days/year)")
+```
+
+```{r}
+#| label: tbl-slp
+#| tbl-cap: "Estimated linear slopes (days/year)"
+#| echo: false
+Slps_sum <- summary(Slps)
+names(Slps_sum)[1] <- " "
+row.names(Slps_sum) <- NULL
+knitr::kable(Slps_sum, digits=2)
+```
+
+```{r}
+#| label: fig-duration_increase 
+#| dev: "tikz"
+#| fig.width: 5 
+#| fig.height: 3 
+#| fig.cap: "Estimated HABs duration increase in the 17-year study period"
+#| echo: false
+
+mlplot(Slps*17, xlab = "Average Duration Change 2008-2024 (days)")
+```
+
+```{r}
+#| label: tbl-dur
+#| tbl-cap: "Estimated peak duration changes from 2008 to 2024 (days)"
+#| echo: false
+Slps_dur <- summary(Slps*17)
+names(Slps_dur)[1] <- ""
+row.names(Slps_dur) <- NULL
+knitr::kable(Slps_dur, digits=2)
+```
+
+```{=latex}
+\clearpage
+```
+
+## Tables for Figures 2 and 3 in the paper {#sec-tables}
+
+```{r}
+#| label: tbl-begin
+#| tbl-cap: "Estimated peak bloom period beginning dates (and standard deviation in days) are listed by year. The label `hyper' represent the overall mean estimates based on the hyper parameters."
+#| echo: false
+
+load(paste(saveDIR, "SI_tables.RData", sep="/"))
+knitr::kable(init_tab_exp, digits=2)
+
+##knitr::kable(init_tab_exp, digits=2, 
+##             format = "latex", longtable = FALSE, booktabs = TRUE) |>
+##  kableExtra::kable_styling(latex_options = "HOLD_position")
+
+```
+```{r}
+#| label: tbl-end
+#| tbl-cap: "Estimated peak bloom period ending dates (and standard deviation in days) are listed by year. The label `hyper' represent the overall mean estimates based on the hyper parameters."
+#| echo: false
+
+##knitr::kable(end_tab_exp, digits=2)
+knitr::kable(end_tab_exp, digits=2, 
+             format = "latex", longtable = FALSE, booktabs = TRUE) |>
+  kableExtra::kable_styling(latex_options = "HOLD_position")
+
+```
+
+```{r}
+#| label: tbl-peaking
+#| tbl-cap: "Estimated bloom peaking dates (and standard deviation in days) are listed by year. The label `hyper' represent the overall mean estimates based on the hyper parameters."
+#| echo: false
+
+##knitr::kable(peak_tab_exp, digits=2)
+
+knitr::kable(peak_tab_exp, digits=2, 
+             format = "latex", longtable = FALSE, booktabs = TRUE) |>
+  kableExtra::kable_styling(latex_options = "HOLD_position")
+
+```
+
+```{r}
+#| label: tbl-duration
+#| tbl-cap: "Estimated peak bloom period duration (and standard deviation in days) are listed by year. The label `hyper' represent the overall mean estimates based on the hyper parameters."
+#| echo: false
+knitr::kable(dur_tab_exp, digits=2, 
+             format = "latex", longtable = FALSE, booktabs = TRUE) |>
+  kableExtra::kable_styling(latex_options = "HOLD_position")
+
+##knitr::kable(dur_tab_exp, digits=2)
+
+```
+
+```{=latex}
+\clearpage
+```
+
+## References
